@@ -1,0 +1,293 @@
+# ---------------------------------------------------------
+# 1. CUSTOMER PREDICTION MODULE
+# This module is built to understand customer behaviour by combining model predictions, segmentation, and visualization.
+# It helps in identifying customer value, risk level, and preferences in a simple and structured way.
+# ---------------------------------------------------------
+
+import pandas as pd
+import matplotlib.pyplot as plt
+import os
+
+
+# ---------------------------------------------------------
+# 2. SEGMENT FUNCTION
+# This function groups customers into different categories based on their behaviour scores so that each type of customer can be handled differently.
+# VIP → High-value customers with strong brand preference and low risk
+# Loyal → Customers who are consistent and relatively low risk
+# Impulsive → Customers who spend more due to offers or emotions
+# Risky → Customers showing high fraud-related behaviour
+# Standard → Customers with average or balanced behaviour
+# ---------------------------------------------------------
+def get_segment(result):
+
+    r = result["reward"]
+    p = result["psychology"]
+    f = result["fraud"]
+    b = result["brand"]
+
+    if b > 0.7 and f < 0.3:
+        return "VIP"
+
+    if b > 0.6 and f < 0.5:
+        return "Loyal"
+
+    if r > 0.6 and p > 0.6:
+        return "Impulsive"
+
+    if f > 0.7:
+        return "Risky"
+
+    return "Standard"
+
+
+# ---------------------------------------------------------
+# 3. CUSTOMER SCORE
+# This function combines all transactions of a customer into one overall profile by taking the average. 
+# This helps understand the customer’s overall behaviour instead of analyzing each transaction separately.
+# ---------------------------------------------------------
+def get_customer_scores_aggregate_then_predict(customer_id):
+
+    # Get all transactions for the given customer
+    customer = df[df["customer_id"] == customer_id]
+
+    # Check if customer exists
+    if customer.empty:
+        return {"error": "Customer not found"}
+
+    def _agg_predict(model, scaler, cols):
+        """
+        This function handles the important prediction steps:
+        - Select required features
+        - Convert multiple transactions into one average row
+        - Handle missing values if any
+        - Apply scaling
+        - Predict a probability score
+        """
+
+        # Check if required columns are present
+        missing = [c for c in cols if c not in customer.columns]
+        if missing:
+            raise KeyError(f"Missing columns for model: {missing}")
+
+        # Combine multiple rows into one average row
+        avg_row = customer[cols].mean().to_frame().T
+
+        # Handle missing values
+        if avg_row.isnull().any(axis=None):
+            avg_row = avg_row.fillna(0.0)
+
+        # Scale data using scaler
+        X_scaled = scaler.transform(avg_row)
+
+        # Predict probability score (between 0 and 1)
+        prob = model.predict_proba(X_scaled)[:, 1][0]
+
+        return float(prob)
+
+    # Generate scores for all four models
+    return {
+        "customer_id": int(customer_id),
+        "reward": _agg_predict(model_reward, scaler_reward, reward_cols),
+        "psychology": _agg_predict(model_psy, scaler_psy, psy_cols),
+        "fraud": _agg_predict(model_fraud, scaler_fraud, fraud_cols),
+        "brand": _agg_predict(model_brand, scaler_brand, brand_cols),
+        "n_rows": int(len(customer))
+    }
+
+
+# ---------------------------------------------------------
+# 4. ALL CUSTOMER SCORING & RANKING
+# This function calculates scores for all customers and ranks them to compare performance, value, and risk across the dataset.
+#
+# Overall score combines positive behaviours (reward, psychology, brand) and subtracts risk (fraud) to create a balanced metric.
+# ---------------------------------------------------------
+def get_all_customer_scores():
+
+    all_results = []
+
+    # Loop through each customer
+    for cid in df["customer_id"].unique():
+        res = get_customer_scores_aggregate_then_predict(cid)
+        if "error" not in res:
+            all_results.append(res)
+
+    df_scores = pd.DataFrame(all_results)
+
+    # Calculate overall score
+    df_scores["overall"] = (
+        df_scores["reward"] +
+        df_scores["psychology"] +
+        df_scores["brand"] -
+        df_scores["fraud"]
+    )
+
+    # Rank customers based on each behaviour
+    df_scores["reward_rank"] = df_scores["reward"].rank(ascending=False)
+    df_scores["psychology_rank"] = df_scores["psychology"].rank(ascending=False)
+    df_scores["fraud_rank"] = df_scores["fraud"].rank(ascending=True)
+    df_scores["brand_rank"] = df_scores["brand"].rank(ascending=False)
+    df_scores["overall_rank"] = df_scores["overall"].rank(ascending=False)
+
+    return df_scores
+
+
+# ---------------------------------------------------------
+# 5. CUSTOMER DASHBOARD
+# This function shows a complete view of the customer by displaying scores, segment, rankings, and charts.
+# It helps convert model results into easy-to-understand insights.
+# ---------------------------------------------------------
+def display_customer_dashboard(result, rank_row):
+
+    if "error" in result:
+        print(result["error"])
+        return
+
+    def label(v):
+        return "High" if v > 0.5 else "Low"
+
+    print("\n========== CUSTOMER ANALYSIS ==========")
+    print("Customer ID:", result["customer_id"])
+
+    # Show scores
+    print("Reward     :", round(result["reward"],3), label(result["reward"]))
+    print("Psychology :", round(result["psychology"],3), label(result["psychology"]))
+    print("Fraud      :", round(result["fraud"],3), label(result["fraud"]))
+    print("Brand      :", round(result["brand"],3), label(result["brand"]))
+
+    # Show segment
+    segment = get_segment(result)
+    print("\nCustomer Segment:", segment)
+
+    # Show rankings
+    print("\nRanking:")
+    print("Reward Rank     :", int(rank_row["reward_rank"]))
+    print("Psychology Rank :", int(rank_row["psychology_rank"]))
+    print("Fraud Rank      :", int(rank_row["fraud_rank"]))
+    print("Brand Rank      :", int(rank_row["brand_rank"]))
+    print("Overall Rank    :", int(rank_row["overall_rank"]))
+
+    # Bar chart
+    categories = ["Reward", "Psychology", "Fraud", "Brand"]
+    values = [result["reward"], result["psychology"], result["fraud"], result["brand"]]
+
+    plt.figure(figsize=(10,4))
+
+    plt.subplot(1,2,1)
+    plt.bar(categories, values)
+    plt.ylim(0,1)
+    plt.title("Customer Scores")
+
+    # Scatter plot
+    plt.subplot(1,2,2)
+    plt.scatter(df_final["fraud_prob"], df_final["brand_prob"], alpha=0.1)
+    plt.scatter(result["fraud"], result["brand"], s=120, color="red")
+    plt.xlabel("Fraud Risk")
+    plt.ylabel("Brand Affinity")
+    plt.title("Risk vs Value")
+
+    plt.tight_layout()
+    plt.show()
+
+    # Key Insight
+    print("\nInsight:")
+
+    if result["fraud"] < 0.3 and result["brand"] > 0.7:
+        print("High-value, low-risk customer")
+    elif result["fraud"] > 0.7:
+        print("High fraud risk customer")
+    elif result["reward"] > 0.7:
+        print("Highly reward-driven customer")
+    else:
+        print("Moderate customer profile")
+
+    print("======================================\n")
+
+
+# ---------------------------------------------------------
+# 6. SAVE CUSTOMER REPORT
+# This function saves customer details into a CSV file so that the results can be stored and used later.
+# ---------------------------------------------------------
+def save_full_customer_report(result):
+
+    def label(v):
+        return "High" if v > 0.5 else "Low"
+
+    data = {
+        "customer_id": result["customer_id"],
+        "reward_score": round(result["reward"],3),
+        "reward_level": label(result["reward"]),
+        "psychology_score": round(result["psychology"],3),
+        "psychology_level": label(result["psychology"]),
+        "fraud_score": round(result["fraud"],3),
+        "fraud_level": label(result["fraud"]),
+        "brand_score": round(result["brand"],3),
+        "brand_level": label(result["brand"]),
+        "segment": get_segment(result)
+    }
+
+    df_out = pd.DataFrame([data])
+    file_name = f"customer_{result['customer_id']}_full_report.csv"
+
+    if not os.path.exists(file_name):
+        df_out.to_csv(file_name, index=False)
+    else:
+        df_out.to_csv(file_name, mode="a", index=False, header=False)
+
+    print("Customer data saved!")
+
+
+# ---------------------------------------------------------
+# 7. SAVE CHARTS
+# This function saves charts as image files for reporting and visualization. 
+# ---------------------------------------------------------
+def save_customer_charts(result):
+
+    categories = ["Reward", "Psychology", "Fraud", "Brand"]
+    values = [result["reward"], result["psychology"], result["fraud"], result["brand"]]
+
+    plt.figure()
+    plt.bar(categories, values)
+    plt.ylim(0,1)
+    plt.title(f"Customer {result['customer_id']} Scores")
+    plt.savefig(f"customer_{result['customer_id']}_bar.png")
+    plt.close()
+
+    plt.figure()
+    plt.scatter(df_final["fraud_prob"], df_final["brand_prob"], alpha=0.1)
+    plt.scatter(result["fraud"], result["brand"], s=120, color="red")
+    plt.xlabel("Fraud Risk")
+    plt.ylabel("Brand Affinity")
+    plt.title(f"Customer {result['customer_id']} Position")
+    plt.savefig(f"customer_{result['customer_id']}_scatter.png")
+    plt.close()
+
+    print("Charts saved!")
+
+# ---------------------------------------------------------
+# MAIN BLOCK
+# ---------------------------------------------------------
+
+# Generate scores for all customers and save to CSV
+print("Calculating customer scores...")
+df_scores = get_all_customer_scores()
+df_scores.to_csv("all_customer_scores.csv", index=False)
+print("Customer scores saved.")
+
+# Take valid customer ID input
+while True:
+    try:
+        customer_id = int(input("Enter Customer ID: "))
+        break
+    except:
+        print("Invalid input, please enter a number!")
+
+# Get scores for selected customer
+res = get_customer_scores_aggregate_then_predict(customer_id)
+
+# Get ranking info for the customer
+rank_row = df_scores[df_scores["customer_id"] == customer_id].iloc[0]
+
+# Display results and save outputs
+display_customer_dashboard(res, rank_row)   # show dashboard
+save_full_customer_report(res)              # save CSV report
+save_customer_charts(res)                  # save charts
